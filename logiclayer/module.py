@@ -2,18 +2,69 @@ from __future__ import annotations
 
 import dataclasses as dcls
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Callable, Coroutine, Generator
 from enum import Enum, auto
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Union
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict
+from starlette.datastructures import QueryParams
 
 from .auth import AuthProvider, VoidAuthProvider
 from .common import LOGICLAYER_METHOD_ATTR, CallableMayReturnCoroutine
 
 if TYPE_CHECKING:
     from .logiclayer import LogicLayer
+
+
+class ModuleQueryParams(QueryParams):
+    """Accept bracket notation for list lookups without rewriting scalar keys."""
+
+    def getlist(self, key: str) -> list[str]:
+        """Read repeated and empty-bracket values, then numerically indexed ones."""
+        if "[" in key or "]" in key:
+            # A route may already declare a literal alias such as Query(alias="q[]").
+            return super().getlist(key)
+
+        values = []
+        indexed = []
+        prefix = key + "["
+        unindexed = key + "[]"
+        for name, value in self.multi_items():
+            if name == key or name == unindexed:
+                values.append(value)
+            elif name.startswith(prefix) and name.endswith("]"):
+                index = name[len(prefix) : -1]
+                if index.isascii() and index.isdecimal():
+                    indexed.append((index.lstrip("0"), value))
+
+        # Sort by digit count and digits to avoid allocating gaps or parsing huge ints.
+        indexed.sort(key=lambda item: (len(item[0]), item[0]))
+        values.extend(value for _, value in indexed)
+        return values
+
+
+class ModuleRequest(Request):
+    @cached_property
+    def query_params(self) -> QueryParams:
+        """Keep the original URL and expose bracket-aware list lookups."""
+        return ModuleQueryParams(self.scope["query_string"])
+
+
+class ModuleRoute(APIRoute):
+    request_class = ModuleRequest
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Use the module request before FastAPI resolves query parameters."""
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            # Starlette keeps the ASGI channel used by send_push_promise on _send.
+            return await handler(self.request_class(request.scope, request.receive, request._send))
+
+        return handle
 
 
 class MethodType(Enum):
@@ -95,6 +146,7 @@ class LogicLayerModule(metaclass=ModuleMeta):
     def __init__(self, *, auth: AuthProvider | None = None, debug: bool = False, **kwargs):
         self.auth = auth or VoidAuthProvider()
         self.debug = debug
+        kwargs.setdefault("route_class", ModuleRoute)
         self.router = APIRouter(**kwargs, tags=[self.name])
 
     @property

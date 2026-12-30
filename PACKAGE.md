@@ -86,6 +86,18 @@ echo = EchoModule()
 app.include_router(echo.router, prefix="/demo")
 ```
 
+## List query parameters
+
+For a module route with `q: list[str] = Query(...)` from FastAPI, these queries all produce `["a", "b"]`.
+
+- `?q=a&q=b`
+- `?q[]=a&q[]=b`
+- `?q[1]=b&q[0]=a`
+
+When forms are mixed, plain and empty-bracket values come first in request order. Values with nonnegative decimal indices follow in numeric order. Gaps are skipped and equal indices keep their request order. Nested keys such as `q[x]` are ignored for this list. Scalar parameters and explicit aliases such as `Query(alias="q[]")` keep their usual behavior.
+
+An explicit `route_class` on a module takes precedence. Subclass `logiclayer.module.ModuleRoute` to retain bracket support, or pass `route_class=APIRoute` from `fastapi.routing` for standard FastAPI behavior.
+
 ---
 &copy; 2022 [Datawheel, LLC.](https://www.datawheel.us/)  
 This project is licensed under [MIT](./LICENSE).
